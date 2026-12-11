@@ -14,3 +14,5 @@ for mecha simultactics, records your matches as super detailed replays
 bepinex, put the dll in `BepInEx/plugins`
 
 recordings land in `msf-recordings` in the game root, one folder per match. zip it and send it over.
+
+see releases for downloads.  [here](https://github.com/karthik20066002/mecha-harness/releases).
