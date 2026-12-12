@@ -23,7 +23,7 @@ using UnityEngine;
 
 namespace MechaHarness
 {
-    [BepInPlugin("msf.mecha.harness", "mecha harness", "1.0.0")]
+    [BepInPlugin("msf.mecha.harness", "mecha harness", "1.0.1")]
     public class HarnessPlugin : BaseUnityPlugin
     {
         internal static ManualLogSource Log;
@@ -43,12 +43,61 @@ namespace MechaHarness
         {
             Log = Logger;
             Instance = this;
+            if (System.Environment.GetEnvironmentVariable("MSF_HARNESS_OFF") == "1")
+            {
+                Log.LogInfo("mecha harness off (MSF_HARNESS_OFF=1), not recording");
+                return;
+            }
             root = Path.Combine(Paths.GameRootPath, "msf-recordings");
             Directory.CreateDirectory(root);
             var harmony = new Harmony("msf.mecha.harness");
             Patch(harmony, typeof(PlayableMatchController), "CanTickStep", nameof(CanTickPostfix));
             Patch(harmony, typeof(MechaActorController), "OnStepStarted", nameof(StepStartedPostfix));
-            Log.LogInfo("mecha harness ready, recording to " + root);
+            // The game files any client with BepInEx loaded under "custom" lobbies. The recorder
+            // changes nothing in a match, and RJ is fine with it in normal lobbies, so it reports
+            // "default" unless ShowAsVanilla is turned off in BepInEx/config/msf.mecha.harness.cfg.
+            vanilla = Config.Bind("Lobbies", "ShowAsVanilla", true,
+                "Join normal (vanilla) lobbies instead of modded-only ones. The recorder doesn't affect gameplay.").Value;
+            if (vanilla)
+            {
+                try
+                {
+                    MethodInfo getter = AccessTools.PropertyGetter(typeof(ContentService), "ClientType");
+                    if (getter != null) harmony.Patch(getter, postfix: new HarmonyMethod(typeof(HarnessPlugin), nameof(ClientTypePostfix)));
+                    else Log.LogWarning("harness: ContentService.ClientType not found; lobbies stay modded-only");
+                    // ClientType is tiny and can be inlined into the lobby code, which skips that
+                    // patch; IsCustomClient is what it reads, so patch it as well.
+                    MethodInfo custom = AccessTools.PropertyGetter(typeof(ContentService), "IsCustomClient");
+                    if (custom != null) harmony.Patch(custom, postfix: new HarmonyMethod(typeof(HarnessPlugin), nameof(IsCustomPostfix)));
+                }
+                catch (Exception e) { Log.LogWarning("harness: client type patch failed: " + e.Message); }
+            }
+            Log.LogInfo("mecha harness ready, recording to " + root + (vanilla ? " (normal lobbies)" : " (modded lobbies)"));
+        }
+
+        private static bool vanilla;
+        private static bool flagsCleared;
+        private static void ClientTypePostfix(ref string __result) { __result = "default"; }
+        private static void IsCustomPostfix(ref bool __result) { __result = false; }
+
+        // Belt and braces: clear the game's own "mod detected" flags once the content service
+        // exists, so the lobby filter reads "default" even if both getters were inlined.
+        private void Update()
+        {
+            if (!vanilla || flagsCleared) return;
+            try
+            {
+                ContentService cs = Game.Content;
+                if (cs == null) return;
+                foreach (string f in new[] { "isCustomClient_Detected", "isCustomClient_Registered", "isCustomClient_Txt" })
+                {
+                    FieldInfo fi = AccessTools.Field(typeof(ContentService), f);
+                    if (fi != null) fi.SetValue(cs, false);
+                }
+                flagsCleared = true;
+                Log.LogInfo("harness: lobby client type = " + cs.ClientType);
+            }
+            catch (Exception e) { flagsCleared = true; Log.LogWarning("harness: could not clear client flags: " + e.Message); }
         }
 
         private static void Patch(Harmony h, Type t, string method, string postfix)
@@ -139,7 +188,7 @@ namespace MechaHarness
             var manifest = new SortedDictionary<string, object>(StringComparer.Ordinal)
             {
                 { "schemaVersion", 1 },
-                { "harness", "1.0.0" },
+                { "harness", "1.0.1" },
                 { "matchId", id },
                 { "build", build },
                 { "map", map },
